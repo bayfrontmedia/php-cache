@@ -1,4 +1,6 @@
-<?php /** @noinspection PhpUnused */
+<?php /** @noinspection PhpPluralMixedCanBeReplacedWithArrayInspection */
+
+/** @noinspection PhpUnused */
 
 namespace Bayfront\Cache\Items;
 
@@ -16,13 +18,22 @@ class RedisCacheItem implements CacheItemInterface
     private mixed $value;
     private bool $is_hit;
     private ?int $expiration;
+    /** @var array<string> */
     private array $tags;
+    /** @var array<mixed> */
     private array $meta;
     private int $hits;
     private ?int $created_at;
     private ?int $last_updated;
+    /** @var array<string, mixed> */
     private array $config;
 
+    /**
+     * @param string $key
+     * @param mixed $value
+     * @param bool $is_hit
+     * @param false|array<string, mixed> $meta
+     */
     public function __construct(string $key, mixed $value = null, bool $is_hit = false, false|array $meta = false)
     {
         $this->key = $key;
@@ -31,19 +42,21 @@ class RedisCacheItem implements CacheItemInterface
 
         if (is_array($meta)) {
 
-            $expiration = Arr::get($meta, 'expires_at');
+            // Redis hash fields with null values return as empty string
+            $this->expiration = $this->toNullableInt(Arr::get($meta, 'expires_at'));
+            $this->tags = array_values(array_map('strval', array_filter($this->decodeJsonArray(Arr::get($meta, 'tags')), 'is_scalar')));
+            $this->meta = $this->decodeJsonArray(Arr::get($meta, 'meta'));
+            $this->hits = (int)$this->toNullableInt(Arr::get($meta, 'hits', 0));
+            $this->created_at = $this->toNullableInt(Arr::get($meta, 'created_at'));
+            $this->last_updated = $this->toNullableInt(Arr::get($meta, 'last_updated'));
 
-            if ($expiration === '') { // Redis hash fields with null values return as empty string
-                $expiration = null;
+            $config = $meta['config'] ?? [];
+
+            if (is_string($config)) {
+                $config = $this->decodeJsonArray($config);
             }
 
-            $this->expiration = $expiration;
-            $this->tags = json_decode(Arr::get($meta, 'tags', '{}'), true);
-            $this->meta = json_decode(Arr::get($meta, 'meta', '{}'), true);
-            $this->hits = Arr::get($meta, 'hits', 0);
-            $this->created_at = Arr::get($meta, 'created_at');
-            $this->last_updated = Arr::get($meta, 'last_updated');
-            $this->config = Arr::get($meta, 'config', []);
+            $this->config = is_array($config) ? $config : [];
             return;
 
         }
@@ -55,6 +68,36 @@ class RedisCacheItem implements CacheItemInterface
         $this->created_at = null;
         $this->last_updated = null;
         $this->config = [];
+
+    }
+
+    /**
+     * Convert a value returned from Redis to an integer, or null if not numeric.
+     *
+     * @param mixed $value
+     * @return int|null
+     */
+    private function toNullableInt(mixed $value): ?int
+    {
+        return is_numeric($value) ? (int)$value : null;
+    }
+
+    /**
+     * Decode a JSON string to an array, or return an empty array if invalid.
+     *
+     * @param mixed $value
+     * @return array<mixed>
+     */
+    private function decodeJsonArray(mixed $value): array
+    {
+
+        if (!is_string($value) || $value === '') {
+            return [];
+        }
+
+        $decoded = json_decode($value, true);
+
+        return is_array($decoded) ? $decoded : [];
 
     }
 
@@ -159,6 +202,7 @@ class RedisCacheItem implements CacheItemInterface
 
     }
 
+    /** @var array<string> */
     private array $removed_tags = [];
 
     /**
@@ -166,7 +210,8 @@ class RedisCacheItem implements CacheItemInterface
      */
     public function setTags(array $tags): static
     {
-        $this->removed_tags = array_unique(array_merge($this->removed_tags, array_diff($this->tags, $tags)));
+        $removed = array_unique(array_merge($this->removed_tags, array_diff($this->tags, $tags)));
+        $this->removed_tags = array_values(array_diff($removed, $tags)); // Tags set again are no longer removed
         $this->tags = $tags;
         return $this;
     }
@@ -183,6 +228,8 @@ class RedisCacheItem implements CacheItemInterface
             }
         }
 
+        $this->removed_tags = array_values(array_diff($this->removed_tags, $tags)); // Tags added again are no longer removed
+
         return $this;
 
     }
@@ -192,7 +239,7 @@ class RedisCacheItem implements CacheItemInterface
      */
     public function removeTags(array $tags): static
     {
-        $this->removed_tags = array_unique(array_merge($this->removed_tags, $tags));
+        $this->removed_tags = array_values(array_unique(array_merge($this->removed_tags, $tags)));
         $this->tags = Arr::exceptValues($this->tags, $tags);
         return $this;
     }
@@ -237,6 +284,7 @@ class RedisCacheItem implements CacheItemInterface
         return Arr::hasAllValues($this->tags, $tags);
     }
 
+    /** @var array<string> */
     private array $removed_meta = [];
 
     /**
@@ -244,7 +292,7 @@ class RedisCacheItem implements CacheItemInterface
      */
     public function setMeta(array $meta): static
     {
-        $this->removed_meta = array_unique(array_merge($this->removed_meta, array_keys(array_diff($this->meta, $meta))));
+        $this->removed_meta = array_values(array_unique(array_merge($this->removed_meta, array_map('strval', array_keys(array_diff_key($this->meta, $meta))))));
         $this->meta = $meta;
         return $this;
     }
@@ -264,7 +312,7 @@ class RedisCacheItem implements CacheItemInterface
      */
     public function removeMeta(array $keys): static
     {
-        $this->removed_meta = array_unique(array_merge($this->removed_meta, $keys));
+        $this->removed_meta = array_values(array_unique(array_merge($this->removed_meta, $keys)));
         $this->meta = Arr::except($this->meta, $keys);
         return $this;
     }
@@ -352,7 +400,8 @@ class RedisCacheItem implements CacheItemInterface
      */
     public function getCompressionMethod(): ?string
     {
-        return Arr::get($this->config, 'compression');
+        $method = $this->config['compression'] ?? null;
+        return is_string($method) ? $method : null;
     }
 
     /**
@@ -374,7 +423,8 @@ class RedisCacheItem implements CacheItemInterface
      */
     public function getSerializationMethod(): ?string
     {
-        return Arr::get($this->config, 'serialization');
+        $method = $this->config['serialization'] ?? null;
+        return is_string($method) ? $method : null;
     }
 
 }

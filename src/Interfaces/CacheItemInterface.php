@@ -1,4 +1,4 @@
-<?php
+<?php /** @noinspection PhpPluralMixedCanBeReplacedWithArrayInspection */
 
 namespace Bayfront\Cache\Interfaces;
 
@@ -29,7 +29,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Set the item's tags, overwriting any which may already exist.
      *
-     * @param array $tags
+     * @param array<string> $tags
      * @return $this
      */
     public function setTags(array $tags): static;
@@ -37,7 +37,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Add tags to item.
      *
-     * @param array $tags
+     * @param array<string> $tags
      * @return $this
      */
     public function addTags(array $tags): static;
@@ -45,7 +45,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Remove tags from item.
      *
-     * @param array $tags
+     * @param array<string> $tags
      * @return $this
      */
     public function removeTags(array $tags): static;
@@ -53,14 +53,14 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Get tags which have been removed from the item since it was retrieved.
      *
-     * @return array
+     * @return array<string>
      */
     public function getRemovedTags(): array;
 
     /**
      * Get item tags.
      *
-     * @return array
+     * @return array<string>
      */
     public function getTags(): array;
 
@@ -75,7 +75,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Does item have any tags?
      *
-     * @param array $tags
+     * @param array<string> $tags
      * @return bool
      */
     public function hasAnyTags(array $tags): bool;
@@ -83,7 +83,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Does item have all tags?
      *
-     * @param array $tags
+     * @param array<string> $tags
      * @return bool
      */
     public function hasAllTags(array $tags): bool;
@@ -91,7 +91,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Set the item's metadata, overwriting any which may already exist.
      *
-     * @param array $meta (Key/value pairs)
+     * @param array<mixed> $meta (Key/value pairs)
      * @return $this
      */
     public function setMeta(array $meta): static;
@@ -99,7 +99,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Add metadata to item.
      *
-     * @param array $meta (Key/value pairs)
+     * @param array<mixed> $meta (Key/value pairs)
      * @return $this
      */
     public function addMeta(array $meta): static;
@@ -107,7 +107,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Remove metadata from item.
      *
-     * @param array $keys
+     * @param array<string> $keys
      * @return $this
      */
     public function removeMeta(array $keys): static;
@@ -115,14 +115,14 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Get metadata keys which have been removed from the item since it was retrieved.
      *
-     * @return array
+     * @return array<string>
      */
     public function getRemovedMetaKeys(): array;
 
     /**
      * Get entire item metadata array.
      *
-     * @return array
+     * @return array<mixed>
      */
     public function getMeta(): array;
 
@@ -168,7 +168,7 @@ interface CacheItemInterface extends \Psr\Cache\CacheItemInterface
     /**
      * Get item configuration.
      *
-     * @return array
+     * @return array<string, mixed>
      */
     public function getConfig(): array;
 

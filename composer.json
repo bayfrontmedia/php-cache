@@ -32,16 +32,30 @@
     "php": ">=8.0",
     "ext-redis": "*",
     "bayfrontmedia/php-array-helpers": "^2.2",
-    "bayfrontmedia/php-string-helpers": "^2.3",
+    "bayfrontmedia/php-string-helpers": "^2.4",
     "psr/cache": "^3.0"
   },
   "suggest": {
+    "ext-bz2": "Required for bzip2 compression",
     "ext-igbinary": "Required for igbinary serialization",
-    "ext-zlib": "Required for GZIP compression"
+    "ext-zlib": "Required for GZIP and ZLIB compression"
   },
   "autoload": {
     "psr-4": {
       "Bayfront\\Cache\\": "src/"
     }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Bayfront\\Cache\\Tests\\": "tests/"
+    }
+  },
+  "require-dev": {
+    "phpstan/phpstan": "^2.0",
+    "phpunit/phpunit": "^9.6"
+  },
+  "scripts": {
+    "analyse": "phpstan analyse",
+    "test": "phpunit"
   }
 }

@@ -58,6 +58,8 @@ Returns a Cache Item representing the specified key.
 
 Returns a traversable set of cache items.
 
+**NOTE:** Only items which exist (cache hits) are returned.
+
 **Parameters:**
 
 - `$keys = []` (array)
@@ -88,7 +90,9 @@ Confirms if the cache contains specified cache item
 
 ## clear
 
-Deletes all items in the pool
+Deletes all items in the pool, including their metadata, tags and locks.
+
+Only keys within the pool's `prefix` are removed.
 
 **Parameters:**
 
@@ -134,6 +138,9 @@ Removes multiple items from the pool.
 
 Persists a cache item immediately.
 
+Returns `false` if the item is locked or cannot be saved.
+Saving an item whose expiration has already passed removes it from the pool.
+
 **Parameters:**
 
 - `$item` (`CacheItemInterface`): A [CacheItemInterface](cacheiteminterface.md) instance
@@ -157,6 +164,9 @@ Sets a cache item to be persisted later.
 ## commit
 
 Persists any deferred cache items.
+
+Returns `false` if any deferred item is locked or cannot be saved.
+Deferred items are cleared after each commit.
 
 **Parameters:**
 
