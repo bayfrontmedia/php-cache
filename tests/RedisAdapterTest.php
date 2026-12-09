@@ -168,6 +168,32 @@ class RedisAdapterTest extends TestCase
         new RedisAdapter($this->redis, ['serialization' => 'invalid']);
     }
 
+    /**
+     * @throws CacheException
+     */
+    public function testStringableMethodConfigIsAccepted(): void
+    {
+
+        $method = new class {
+            public function __toString(): string
+            {
+                return 'zlib';
+            }
+        };
+
+        $pool = new RedisAdapter($this->redis, ['prefix' => $this->prefix, 'compression' => $method, 'compression_min_bytes' => 0]);
+
+        $this->assertTrue($pool->save($this->item('key', $pool)->set('value')));
+        $this->assertSame(CacheUtilities::COMPRESSION_METHOD_ZLIB, $this->item('key', $pool)->getCompressionMethod());
+
+    }
+
+    public function testNonScalarMethodConfigThrowsTypeError(): void
+    {
+        $this->expectException(\TypeError::class);
+        new RedisAdapter($this->redis, ['compression' => ['gzip']]);
+    }
+
     public function testGetConfig(): void
     {
         $this->assertSame($this->prefix, $this->pool->getConfig('prefix'));
@@ -822,6 +848,27 @@ class RedisAdapterTest extends TestCase
         $this->assertTrue($this->pool->forceUnlockItem('key'));
         $this->assertFalse($this->pool->itemIsLocked('key'));
         $this->assertFalse($this->pool->forceUnlockItem('key'));
+    }
+
+    public function testSaveAndCommitAfterScriptFlush(): void
+    {
+
+        $this->pool->save($this->item('a')->set('a'));
+
+        $this->redis->script('flush');
+
+        $this->assertTrue($this->pool->save($this->item('b')->set('b')->setTags(['t'])));
+
+        $this->redis->script('flush');
+
+        $this->pool->saveDeferred($this->item('c')->set('c'));
+        $this->pool->saveDeferred($this->item('d')->set('d')->expiresAfter(60));
+        $this->assertTrue($this->pool->commit());
+
+        $this->assertSame(['b', 'c', 'd'], $this->keys($this->pool->getItems(['b', 'c', 'd'])));
+        $this->assertSame(['b'], $this->keys($this->pool->getItemsWithTag('t')));
+        $this->assertEqualsWithDelta(60, $this->redis->ttl($this->prefix . 'item|d'), 1);
+
     }
 
     public function testScriptsAreReloadedAfterScriptFlush(): void

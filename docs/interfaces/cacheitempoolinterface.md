@@ -139,6 +139,7 @@ Removes multiple items from the pool.
 Persists a cache item immediately.
 
 Returns `false` if the item is locked or cannot be saved.
+The lock check and save happen atomically.
 Saving an item whose expiration has already passed removes it from the pool.
 
 **Parameters:**

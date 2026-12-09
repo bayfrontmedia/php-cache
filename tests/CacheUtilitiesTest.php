@@ -150,6 +150,22 @@ class CacheUtilitiesTest extends TestCase
         $this->assertSame('', $this->utilities->compress(null, CacheUtilities::COMPRESSION_METHOD_NONE));
     }
 
+    public function testStringableValuesAreConverted(): void
+    {
+
+        $value = new class {
+            public function __toString(): string
+            {
+                return 'stringable';
+            }
+        };
+
+        $this->assertSame('stringable', $this->utilities->compress($value, CacheUtilities::COMPRESSION_METHOD_NONE));
+        $this->assertSame('stringable', $this->utilities->decompress($value, CacheUtilities::COMPRESSION_METHOD_NONE));
+        $this->assertSame('stringable', $this->utilities->serialize($value, CacheUtilities::SERIALIZATION_METHOD_NONE));
+
+    }
+
     public function testCompressNonScalarThrowsTypeError(): void
     {
         $this->expectException(TypeError::class);

@@ -16,7 +16,6 @@ use Psr\Cache\CacheItemInterface;
 use Redis;
 use RedisException;
 use Stringable;
-use Throwable;
 use TypeError;
 
 class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
@@ -107,7 +106,7 @@ class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
 
         $method = $this->config[$type];
 
-        if (!is_scalar($method)) { // Consistent with passing a non-scalar value to a string parameter
+        if (!is_scalar($method) && !$method instanceof Stringable) { // Consistent with passing a non-string value to a string parameter
             throw new TypeError('Invalid ' . $type . ' method: must be of type string, ' . get_debug_type($method) . ' given');
         }
 
@@ -331,9 +330,7 @@ class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
 
         if ($serialization === self::SERIALIZATION_METHOD_NONE) {
 
-            if (is_string($item_value)) {
-                // Use as-is
-            } else if (is_scalar($item_value) || $item_value === null) { // Saved as a string, as Redis would
+            if (is_scalar($item_value) || $item_value === null) { // Saved as a string, as Redis would
                 $item_value = (string)$item_value;
             } else { // Non-scalar values cannot be saved without serialization
                 return null;
@@ -389,54 +386,41 @@ class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
     }
 
     /**
-     * Queue commands to save a prepared item. Must be called inside a pipeline.
-     *
-     * Returns the number of commands queued.
-     * The last queued command determines whether the item was saved.
+     * Get arguments for the save item Lua script.
      *
      * @param array{key: string, item_key: string, meta_key: string, expired: bool, ttl: int|null, value: string, meta: array<string, mixed>, tags: array<int, string>, removed_tags: array<int, string>} $prepared
-     * @return int
-     * @throws RedisException
+     * @return array<int, mixed>
      */
-    private function queueItem(array $prepared): int
+    private function getSaveScriptArgs(array $prepared): array
     {
 
-        if ($prepared['expired']) {
-            $this->redis->unlink([$prepared['item_key'], $prepared['meta_key']]);
-            return 1;
-        }
-
-        $ttl = $prepared['ttl'];
-
-        $this->redis->hMSet($prepared['meta_key'], $prepared['meta']);
-
-        if ($ttl !== null) {
-            $this->redis->expire($prepared['meta_key'], $ttl);
-        } else {
-            $this->redis->persist($prepared['meta_key']);
-        }
-
-        $count = 2;
-
-        // Update tag index with non-prefixed key
+        $args = [
+            $prepared['item_key'],
+            $prepared['meta_key'],
+            $this->getPrefixedLockKey($prepared['key']),
+            $prepared['value'],
+            $prepared['expired'] ? -1 : ($prepared['ttl'] ?? 0),
+            $this->tag_prefix,
+            $prepared['key'],
+            count($prepared['tags'])
+        ];
 
         foreach ($prepared['tags'] as $tag) {
-            $this->redis->sAdd($this->getPrefixedTagKey($tag), $prepared['key']);
-            $count++;
+            $args[] = $tag;
         }
+
+        $args[] = count($prepared['removed_tags']);
 
         foreach ($prepared['removed_tags'] as $tag) {
-            $this->redis->sRem($this->getPrefixedTagKey($tag), $prepared['key']);
-            $count++;
+            $args[] = $tag;
         }
 
-        if ($ttl !== null) {
-            $this->redis->set($prepared['item_key'], $prepared['value'], $ttl);
-        } else {
-            $this->redis->set($prepared['item_key'], $prepared['value']);
+        foreach ($prepared['meta'] as $field => $value) {
+            $args[] = $field;
+            $args[] = $value;
         }
 
-        return $count + 1;
+        return $args;
 
     }
 
@@ -453,7 +437,10 @@ class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
     }
 
     /**
-     * Save items in a single pipeline.
+     * Save items.
+     *
+     * Each item is checked for a lock and saved atomically by a Lua script,
+     * and all items are sent to Redis in a single pipeline.
      *
      * @param BayfrontCacheItemInterface[] $items
      * @return bool (True if all items were saved)
@@ -463,59 +450,51 @@ class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
     {
 
         $success = true;
-        $prepared = [];
+        $args_list = [];
         $time = time();
 
         foreach ($items as $item) {
 
-            if ($this->itemIsLocked($item->getKey())) { // itemIsLocked cannot run inside pipeline
+            $prepared = $this->prepareItem($item, $time);
+
+            if ($prepared === null) { // Item cannot be saved
                 $success = false;
                 continue;
             }
 
-            $prepared_item = $this->prepareItem($item, $time);
-
-            if ($prepared_item === null) { // Item cannot be saved
-                $success = false;
-                continue;
-            }
-
-            $prepared[] = $prepared_item;
+            $args_list[] = $this->getSaveScriptArgs($prepared);
 
         }
 
-        if (empty($prepared)) {
+        if (empty($args_list)) {
             return false;
         }
 
+        $sha = $this->getScriptSha($this->lua_save_item);
+
+        /*
+         * Everything which can throw (serialization, compression) happens above, before the pipeline starts.
+         * Queued commands are only buffered locally until exec(), which returns the connection
+         * to atomic mode even if it fails, so the connection is never left in pipeline mode.
+         */
+
         $this->redis->multi(Redis::PIPELINE);
 
-        $counts = [];
-
-        try {
-
-            foreach ($prepared as $prepared_item) {
-                $counts[] = $this->queueItem($prepared_item);
-            }
-
-        } catch (Throwable $e) { // Never leave the connection in pipeline mode
-            $this->redis->discard();
-            throw $e;
+        foreach ($args_list as $args) {
+            $this->redis->evalSha($sha, $args, 3);
         }
 
         $results = $this->redis->exec();
 
-        if (!is_array($results)) {
-            return false;
-        }
+        foreach ($args_list as $i => $args) {
 
-        $offset = 0;
+            $result = is_array($results) ? ($results[$i] ?? false) : false;
 
-        foreach ($counts as $count) {
+            if ($result === false) { // Script not yet cached by Redis (NOSCRIPT), or an error
+                $result = $this->runScript($this->lua_save_item, $args, 3);
+            }
 
-            $offset += $count;
-
-            if (($results[$offset - 1] ?? false) === false) { // Last command of item failed
+            if ($result !== 1) { // 0 if locked
                 $success = false;
             }
 
@@ -585,6 +564,18 @@ class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
     }
 
     /**
+     * Get SHA1 hash of Lua script.
+     *
+     * @param string $script
+     * @return string
+     */
+    private function getScriptSha(string $script): string
+    {
+        static $hashes = [];
+        return $hashes[$script] ??= sha1($script);
+    }
+
+    /**
      * Run Lua script using its SHA1 hash, falling back to sending the full script if not yet cached by Redis.
      *
      * @param string $script
@@ -596,13 +587,9 @@ class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
     private function runScript(string $script, array $args, int $num_keys): mixed
     {
 
-        static $hashes = [];
-
-        $sha = $hashes[$script] ??= sha1($script);
-
         try {
 
-            $results = $this->redis->evalSha($sha, $args, $num_keys);
+            $results = $this->redis->evalSha($this->getScriptSha($script), $args, $num_keys);
 
         } catch (RedisException $e) {
 
@@ -682,16 +669,30 @@ class RedisAdapter extends CacheUtilities implements CacheItemPoolInterface
      * @var string
      */
     private string $lua_get_item = <<<'LUA'
-local item_key = KEYS[1]
-local meta_key = KEYS[2]
-local value = redis.call('GET', item_key)
+-- Get meta and increment hit counter, or return nil if meta does not exist
+local function get_meta(meta_key)
+    local meta = redis.call('HGETALL', meta_key)
+    if #meta == 0 then
+        return nil
+    end
+    local hits = tostring(redis.call('HINCRBY', meta_key, 'hits', 1))
+    for i = 1, #meta, 2 do
+        if meta[i] == 'hits' then
+            meta[i + 1] = hits
+            return meta
+        end
+    end
+    table.insert(meta, 'hits')
+    table.insert(meta, hits)
+    return meta
+end
+local value = redis.call('GET', KEYS[1])
 local meta = {}
 if value then
-    if redis.call('EXISTS', meta_key) == 1 then
-        redis.call('HINCRBY', meta_key, 'hits', 1)
-        meta = redis.call('HGETALL', meta_key)
-    else
+    meta = get_meta(KEYS[2])
+    if not meta then
         value = false
+        meta = {}
     end
 end
 return {value, meta}
@@ -703,17 +704,34 @@ LUA;
      * @var string
      */
     private string $lua_get_items = <<<'LUA'
+-- Get meta and increment hit counter, or return nil if meta does not exist
+local function get_meta(meta_key)
+    local meta = redis.call('HGETALL', meta_key)
+    if #meta == 0 then
+        return nil
+    end
+    local hits = tostring(redis.call('HINCRBY', meta_key, 'hits', 1))
+    for i = 1, #meta, 2 do
+        if meta[i] == 'hits' then
+            meta[i + 1] = hits
+            return meta
+        end
+    end
+    table.insert(meta, 'hits')
+    table.insert(meta, hits)
+    return meta
+end
 local result = {}
 for i = 1, #KEYS, 2 do
     local item_key = KEYS[i]
-    local meta_key = KEYS[i + 1]
     local value = redis.call('GET', item_key)
-    if value and redis.call('EXISTS', meta_key) == 1 then
-        redis.call('HINCRBY', meta_key, 'hits', 1)
-        local meta = redis.call('HGETALL', meta_key)
-        table.insert(result, item_key)
-        table.insert(result, value)
-        table.insert(result, meta)
+    if value then
+        local meta = get_meta(KEYS[i + 1])
+        if meta then
+            table.insert(result, item_key)
+            table.insert(result, value)
+            table.insert(result, meta)
+        end
     end
 end
 return result
@@ -730,6 +748,23 @@ LUA;
 -- KEYS[1]: Prefixed tag key (e.g., tag|my-tag)
 -- ARGV[1]: Item key prefix (e.g., item|)
 -- ARGV[2]: Meta key prefix (e.g., meta|)
+-- Get meta and increment hit counter, or return nil if meta does not exist
+local function get_meta(meta_key)
+    local meta = redis.call('HGETALL', meta_key)
+    if #meta == 0 then
+        return nil
+    end
+    local hits = tostring(redis.call('HINCRBY', meta_key, 'hits', 1))
+    for i = 1, #meta, 2 do
+        if meta[i] == 'hits' then
+            meta[i + 1] = hits
+            return meta
+        end
+    end
+    table.insert(meta, 'hits')
+    table.insert(meta, hits)
+    return meta
+end
 local tag_key = KEYS[1]
 local item_prefix = ARGV[1]
 local meta_prefix = ARGV[2]
@@ -740,10 +775,11 @@ for _, full_key in ipairs(keys) do
     local item_key = item_prefix .. full_key
     local meta_key = meta_prefix .. full_key
     local value = redis.call('GET', item_key)
-    if value and redis.call('EXISTS', meta_key) == 1 then
-        -- Increment hits and get metadata
-        redis.call('HINCRBY', meta_key, 'hits', 1)
-        local meta = redis.call('HGETALL', meta_key)
+    local meta = nil
+    if value then
+        meta = get_meta(meta_key)
+    end
+    if meta then
         -- Store the full item key, value, and meta for the client
         table.insert(result, item_key)
         table.insert(result, value)
@@ -834,6 +870,54 @@ if redis.call("get", KEYS[1]) == ARGV[1] then
 else
     return 0
 end
+LUA;
+
+    /**
+     * Save item, unless locked.
+     * Returns 1 if saved, or 0 if locked.
+     *
+     * KEYS[1]: Prefixed item key
+     * KEYS[2]: Prefixed meta key
+     * KEYS[3]: Prefixed lock key
+     * ARGV[1]: Item value
+     * ARGV[2]: TTL in seconds (0 for no expiration, -1 if already expired)
+     * ARGV[3]: Tag key prefix
+     * ARGV[4]: Non-prefixed item key
+     * ARGV[5]: Number of tags, followed by the tags,
+     *          then the number of removed tags, followed by the removed tags,
+     *          then the meta field/value pairs
+     *
+     * @var string
+     */
+    private string $lua_save_item = <<<'LUA'
+if redis.call('EXISTS', KEYS[3]) == 1 then
+    return 0
+end
+local ttl = tonumber(ARGV[2])
+if ttl < 0 then
+    redis.call('UNLINK', KEYS[1], KEYS[2])
+    return 1
+end
+local i = 5
+local count = tonumber(ARGV[i])
+for j = i + 1, i + count do
+    redis.call('SADD', ARGV[3] .. ARGV[j], ARGV[4])
+end
+i = i + count + 1
+count = tonumber(ARGV[i])
+for j = i + 1, i + count do
+    redis.call('SREM', ARGV[3] .. ARGV[j], ARGV[4])
+end
+i = i + count + 1
+redis.call('HSET', KEYS[2], unpack(ARGV, i))
+if ttl > 0 then
+    redis.call('EXPIRE', KEYS[2], ttl)
+    redis.call('SET', KEYS[1], ARGV[1], 'EX', ttl)
+else
+    redis.call('PERSIST', KEYS[2])
+    redis.call('SET', KEYS[1], ARGV[1])
+end
+return 1
 LUA;
 
     /*
@@ -1134,7 +1218,7 @@ LUA;
 
         $items = $this->redis->sMembers($this->getPrefixedTagKey($tag));
 
-        $deleted = 0;
+        $batches = [];
 
         if (is_array($items)) {
 
@@ -1147,13 +1231,31 @@ LUA;
                     $delete_keys[] = $this->getPrefixedMetaKey((string)$key);
                 }
 
-                $deleted += $this->unlinkKeys($delete_keys);
+                $batches[] = $delete_keys;
 
             }
 
         }
 
-        $deleted += $this->unlinkKeys([$this->getPrefixedTagKey($tag)]);
+        $batches[] = [$this->getPrefixedTagKey($tag)];
+
+        // Send all batches in a single pipeline (commands are only buffered locally until exec)
+
+        $this->redis->multi(Redis::PIPELINE);
+
+        foreach ($batches as $delete_keys) {
+            $this->redis->unlink($delete_keys);
+        }
+
+        $results = $this->redis->exec();
+
+        $deleted = 0;
+
+        if (is_array($results)) {
+            foreach ($results as $result) {
+                $deleted += is_int($result) ? $result : 0;
+            }
+        }
 
         return $deleted > 0;
 

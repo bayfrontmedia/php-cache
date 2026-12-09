@@ -3,6 +3,7 @@
 namespace Bayfront\Cache\Utilities;
 
 use Bayfront\Cache\Exceptions\InvalidArgumentException;
+use Stringable;
 use TypeError;
 
 abstract class CacheUtilities
@@ -49,7 +50,8 @@ abstract class CacheUtilities
     /**
      * Convert a scalar value to a string, as PHP would when passing it to a string parameter.
      *
-     * Non-scalar values throw a TypeError, matching the behavior of passing them to a string parameter.
+     * Scalar and Stringable values are converted. Other values throw a TypeError,
+     * matching the behavior of passing them to a string parameter.
      *
      * @param mixed $value
      * @param bool $null_as_empty (Treat null as an empty string, as PHP's built-in functions do)
@@ -67,7 +69,7 @@ abstract class CacheUtilities
             return '';
         }
 
-        if (is_scalar($value)) {
+        if (is_scalar($value) || $value instanceof Stringable) {
             return (string)$value;
         }
 

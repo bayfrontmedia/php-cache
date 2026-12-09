@@ -102,6 +102,21 @@ class RedisCacheItem implements CacheItemInterface
     }
 
     /**
+     * Remove values from an array using loose comparison (as in_array does).
+     *
+     * Unlike array_diff, values are never converted to strings, so this never throws or emits warnings.
+     *
+     * @template T
+     * @param array<T> $values
+     * @param array<mixed> $remove
+     * @return list<T>
+     */
+    private function withoutValues(array $values, array $remove): array
+    {
+        return array_values(array_filter($values, fn(mixed $value): bool => !in_array($value, $remove)));
+    }
+
+    /**
      * @inheritDoc
      */
     public function getKey(): string
@@ -211,7 +226,7 @@ class RedisCacheItem implements CacheItemInterface
     public function setTags(array $tags): static
     {
         $removed = array_unique(array_merge($this->removed_tags, array_diff($this->tags, $tags)));
-        $this->removed_tags = array_values(array_diff($removed, $tags)); // Tags set again are no longer removed
+        $this->removed_tags = $this->withoutValues($removed, $tags); // Tags set again are no longer removed
         $this->tags = $tags;
         return $this;
     }
@@ -228,7 +243,7 @@ class RedisCacheItem implements CacheItemInterface
             }
         }
 
-        $this->removed_tags = array_values(array_diff($this->removed_tags, $tags)); // Tags added again are no longer removed
+        $this->removed_tags = $this->withoutValues($this->removed_tags, $tags); // Tags added again are no longer removed
 
         return $this;
 
