@@ -3,6 +3,8 @@
 namespace Bayfront\Cache\Utilities;
 
 use Bayfront\Cache\Exceptions\InvalidArgumentException;
+use Stringable;
+use TypeError;
 
 abstract class CacheUtilities
 {
@@ -42,11 +44,43 @@ abstract class CacheUtilities
             self::COMPRESSION_METHOD_GZIP,
             self::COMPRESSION_METHOD_ZLIB,
             self::COMPRESSION_METHOD_NONE
-        ]);
+        ], true);
+    }
+
+    /**
+     * Convert a scalar value to a string, as PHP would when passing it to a string parameter.
+     *
+     * Scalar and Stringable values are converted. Other values throw a TypeError,
+     * matching the behavior of passing them to a string parameter.
+     *
+     * @param mixed $value
+     * @param bool $null_as_empty (Treat null as an empty string, as PHP's built-in functions do)
+     * @return string
+     * @throws TypeError
+     */
+    private static function toStringValue(mixed $value, bool $null_as_empty = false): string
+    {
+
+        if (is_string($value)) {
+            return $value;
+        }
+
+        if ($value === null && $null_as_empty) {
+            return '';
+        }
+
+        if (is_scalar($value) || $value instanceof Stringable) {
+            return (string)$value;
+        }
+
+        throw new TypeError('Value must be of type string, ' . get_debug_type($value) . ' given');
+
     }
 
     /**
      * Get compressed value.
+     *
+     * If the compression method is unavailable or fails, the value is returned uncompressed.
      *
      * @param mixed $value
      * @param string $method
@@ -55,38 +89,26 @@ abstract class CacheUtilities
     protected function compressValue(mixed $value, string $method): string
     {
 
+        $value = self::toStringValue($value, true);
+
+        $result = false;
+
         if ($method === self::COMPRESSION_METHOD_BZIP2 && function_exists('bzcompress')) {
-
             $result = bzcompress($value);
-
-            if (is_string($result)) {
-                return $result;
-            }
-
         } else if ($method === self::COMPRESSION_METHOD_GZIP && function_exists('gzencode')) {
-
             $result = gzencode($value);
-
-            if (is_string($result)) {
-                return $result;
-            }
-
         } else if ($method === self::COMPRESSION_METHOD_ZLIB && function_exists('gzcompress')) {
-
             $result = gzcompress($value);
-
-            if (is_string($result)) {
-                return $result;
-            }
-
         }
 
-        return $value;
+        return is_string($result) ? $result : $value;
 
     }
 
     /**
      * Get decompressed value.
+     *
+     * If the compression method is unavailable or fails, the value is returned unchanged.
      *
      * @param mixed $value
      * @param string $method
@@ -95,33 +117,19 @@ abstract class CacheUtilities
     protected function decompressValue(mixed $value, string $method): string
     {
 
+        $value = self::toStringValue($value, true);
+
+        $result = false;
+
         if ($method === self::COMPRESSION_METHOD_BZIP2 && function_exists('bzdecompress')) {
-
             $result = bzdecompress($value);
-
-            if (is_string($result)) {
-                return $result;
-            }
-
         } else if ($method === self::COMPRESSION_METHOD_GZIP && function_exists('gzdecode')) {
-
-            $result = gzdecode($value);
-
-            if (is_string($result)) {
-                return $result;
-            }
-
+            $result = @gzdecode($value); // Suppress warning on invalid data
         } else if ($method === self::COMPRESSION_METHOD_ZLIB && function_exists('gzuncompress')) {
-
-            $result = gzuncompress($value);
-
-            if (is_string($result)) {
-                return $result;
-            }
-
+            $result = @gzuncompress($value); // Suppress warning on invalid data
         }
 
-        return $value;
+        return is_string($result) ? $result : $value;
 
     }
 
@@ -137,11 +145,13 @@ abstract class CacheUtilities
             self::SERIALIZATION_METHOD_IGBINARY,
             self::SERIALIZATION_METHOD_PHP,
             self::SERIALIZATION_METHOD_NONE
-        ]);
+        ], true);
     }
 
     /**
      * Get serialized value.
+     *
+     * If igbinary is unavailable, or the method is "none", the value is returned as a string.
      *
      * @param mixed $value
      * @param string $method
@@ -149,6 +159,7 @@ abstract class CacheUtilities
      */
     protected function serializeValue(mixed $value, string $method): string
     {
+
         if ($method === self::SERIALIZATION_METHOD_IGBINARY) {
 
             if (function_exists('igbinary_serialize')) {
@@ -165,7 +176,7 @@ abstract class CacheUtilities
             return serialize($value);
         }
 
-        return $value;
+        return self::toStringValue($value);
 
     }
 

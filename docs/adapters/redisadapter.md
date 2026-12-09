@@ -28,7 +28,8 @@ $config = [
     'compression' => CacheUtilities::COMPRESSION_METHOD_GZIP, // Compression method
     'compression_min_bytes' => 1024, // Minimum item size required before applying compression
     'serialization' => CacheUtilities::SERIALIZATION_METHOD_PHP, // Serialization method
-    'lock_ttl' => 30 // Default lock TTL, in seconds
+    'lock_ttl' => 30, // Default lock TTL, in seconds
+    'allowed_classes' => true // Classes allowed when unserializing items using PHP serialization
 ];
 
 $pool = new RedisAdapter($redis, $config);
@@ -39,6 +40,28 @@ The `$config` array shown above represents the default values which will automat
 
 The `RedisAdapter` constructor will throw a `Bayfront\Cache\Exceptions\CacheException`
 if there is an error with the configuration array.
+
+### Prefix
+
+A unique, non-empty `prefix` is recommended, especially when the Redis database is shared.
+The `clear` method removes all keys within the pool's prefix.
+
+### Allowed classes
+
+The `allowed_classes` value is passed to PHP's `unserialize` function when items are saved using
+`CacheUtilities::SERIALIZATION_METHOD_PHP`. It can be `true` (all classes), `false` (no classes),
+or an array of allowed class names. Disallowed objects are returned as `__PHP_Incomplete_Class`.
+
+If untrusted parties may be able to write to the Redis database, setting `allowed_classes` to `false`
+or a list of trusted classes is strongly recommended to prevent PHP object injection.
+This option does not apply to igbinary serialization.
+
+### Redis requirements
+
+- The `Redis` instance should not use the `Redis::OPT_SERIALIZER`, `Redis::OPT_PREFIX` or `Redis::OPT_COMPRESSION` options,
+  as the adapter handles prefixing, serialization and compression itself.
+- Lua scripts access keys which are not passed as script keys, so Redis Cluster is not supported.
+- Methods which communicate with Redis may throw a `RedisException` if a connection error occurs.
 
 ## Methods
 

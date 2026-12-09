@@ -6,6 +6,7 @@ A PSR-6 cache implementation which supports tags, metadata, hit counters, lockin
 - [Author](#author)
 - [Requirements](#requirements)
 - [Installation](#installation)
+- [Tests](#tests)
 - [Documentation](#documentation)
 
 ## License
@@ -29,6 +30,17 @@ This project is open source and available under the [MIT License](LICENSE).
 ```
 composer require bayfrontmedia/php-cache
 ```
+
+## Tests
+
+```shell
+composer install
+composer test
+composer analyse
+```
+
+Tests for the `RedisAdapter` require a Redis server at `127.0.0.1:6379` and are skipped if unavailable.
+Use the `REDIS_HOST` and `REDIS_PORT` environment variables to define a different server.
 
 ## Documentation
 
